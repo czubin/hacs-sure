@@ -25,21 +25,39 @@ class SureClient:
         self.url = url.rstrip("/")
         self.api_key = api_key
 
-    async def get_accounts(self) -> list[dict[str, Any]]:
+    @property
+    def _headers(self) -> dict[str, str]:
+        return {
+            "X-Api-Key": self.api_key,
+            "Accept": "application/json",
+            "User-Agent": "HomeAssistant-Sure/1.1",
+        }
+
+    async def _get_json(self, path: str) -> dict[str, Any]:
         try:
             async with self.session.get(
-                f"{self.url}/api/v1/accounts?per_page=50",
-                headers={"X-Api-Key": self.api_key, "Accept": "application/json"},
+                f"{self.url}{path}",
+                headers=self._headers,
                 timeout=aiohttp.ClientTimeout(total=20),
             ) as resp:
-
                 if resp.status in (401, 403):
                     raise SureAuthError("Invalid or unauthorized API key")
 
                 if resp.status != 200:
                     raise SureError(f"HTTP {resp.status}: {await resp.text()}")
 
-                return (await resp.json()).get("accounts", [])
+                return await resp.json()
 
         except (aiohttp.ClientError, TimeoutError) as err:
             raise SureConnectionError(err) from err
+
+    async def get_accounts(self) -> list[dict[str, Any]]:
+        return (await self._get_json("/api/v1/accounts?per_page=50")).get("accounts", [])
+
+    async def get_current_budget(self) -> dict[str, Any] | None:
+        """Fetch the current month's budget summary, or None if unavailable."""
+        budgets = (await self._get_json("/api/v1/budgets?per_page=25")).get("budgets", [])
+        current = next((b for b in budgets if b.get("current")), None)
+        if not current or not current.get("id"):
+            return None
+        return await self._get_json(f"/api/v1/budgets/{current['id']}")

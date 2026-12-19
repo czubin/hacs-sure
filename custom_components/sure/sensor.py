@@ -18,6 +18,15 @@ from .const import DOMAIN
 from .coordinator import SureDataUpdateCoordinator
 
 
+BUDGET_SENSORS: tuple[tuple[str, str, str], ...] = (
+    ("budgeted_spending_cents", "Budget Spending Target", "budgeted_spending"),
+    ("actual_spending_cents", "Budget Actual Spending", "actual_spending"),
+    ("available_to_spend_cents", "Budget Available to Spend", "available_to_spend"),
+    ("expected_income_cents", "Budget Expected Income", "expected_income"),
+    ("actual_income_cents", "Budget Actual Income", "actual_income"),
+)
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -29,13 +38,30 @@ async def async_setup_entry(
     )
 
     known_ids: set[str] = set()
+    budget_added = False
 
     @callback
     def _sync_entities() -> None:
-        new_ids = set(coordinator.data) - known_ids
+        nonlocal budget_added
+        new_entities: list[SensorEntity] = []
+
+        accounts = coordinator.data.get("accounts", {})
+        new_ids = set(accounts) - known_ids
         if new_ids:
             known_ids.update(new_ids)
-            async_add_entities([SureSensor(coordinator, entry, acc_id) for acc_id in new_ids])
+            new_entities.extend(
+                SureSensor(coordinator, entry, acc_id) for acc_id in new_ids
+            )
+
+        if not budget_added and coordinator.data.get("budget"):
+            budget_added = True
+            new_entities.extend(
+                SureBudgetSensor(coordinator, entry, field, label, key)
+                for field, label, key in BUDGET_SENSORS
+            )
+
+        if new_entities:
+            async_add_entities(new_entities)
 
     _sync_entities()
     entry.async_on_unload(coordinator.async_add_listener(_sync_entities))
@@ -68,7 +94,7 @@ class SureSensor(CoordinatorEntity[SureDataUpdateCoordinator], SensorEntity):
     @property
     def _account(self) -> dict[str, Any]:
         """Return the account dictionary."""
-        return self.coordinator.data.get(self.account_id, {})
+        return self.coordinator.data.get("accounts", {}).get(self.account_id, {})
 
     @property
     def name(self) -> str:
@@ -89,4 +115,71 @@ class SureSensor(CoordinatorEntity[SureDataUpdateCoordinator], SensorEntity):
     @property
     def available(self) -> bool:
         """Return True if account is available in coordinator data."""
-        return super().available and self.account_id in self.coordinator.data
+        return super().available and self.account_id in self.coordinator.data.get(
+            "accounts", {}
+        )
+
+
+class SureBudgetSensor(CoordinatorEntity[SureDataUpdateCoordinator], SensorEntity):
+    """Sensor representing a current-month Sure budget metric."""
+
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_state_class = SensorStateClass.TOTAL
+    _attr_suggested_display_precision = 2
+
+    def __init__(
+        self,
+        coordinator: SureDataUpdateCoordinator,
+        entry: ConfigEntry,
+        field: str,
+        label: str,
+        key: str,
+    ) -> None:
+        """Initialize the budget sensor."""
+        super().__init__(coordinator)
+        self._field = field
+        self._attr_name = label
+        self._attr_unique_id = f"sure_budget_{key}"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name="Sure Finances Display",
+            configuration_url=coordinator.client.url,
+        )
+
+    @property
+    def _budget(self) -> dict[str, Any]:
+        """Return the current budget dictionary."""
+        return self.coordinator.data.get("budget") or {}
+
+    @property
+    def native_value(self) -> float | None:
+        """Return budget value converted from cents."""
+        cents = self._budget.get(self._field)
+        return round(cents / 100.0, 2) if cents is not None else None
+
+    @property
+    def native_unit_of_measurement(self) -> str | None:
+        """Return the currency."""
+        return self._budget.get("currency")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose budget period metadata as attributes."""
+        budget = self._budget
+        attrs: dict[str, Any] = {
+            "month": budget.get("name"),
+            "start_date": budget.get("start_date"),
+            "end_date": budget.get("end_date"),
+        }
+        if self._field == "actual_spending_cents":
+            budgeted = budget.get("budgeted_spending_cents")
+            actual = budget.get("actual_spending_cents")
+            if budgeted and budgeted > 0 and actual is not None:
+                attrs["percent_spent"] = round((actual / budgeted) * 100.0, 1)
+        return attrs
+
+    @property
+    def available(self) -> bool:
+        """Return True if current budget data is present."""
+        return super().available and bool(self.coordinator.data.get("budget"))

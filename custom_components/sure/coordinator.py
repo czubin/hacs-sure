@@ -14,8 +14,8 @@ from .client import SureAuthError, SureClient, SureConnectionError, SureError
 _LOGGER = logging.getLogger(__name__)
 
 
-class SureDataUpdateCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
-    """Coordinates polling for Sure accounts."""
+class SureDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
+    """Coordinates polling for Sure accounts and the current monthly budget."""
 
     def __init__(
         self,
@@ -32,19 +32,19 @@ class SureDataUpdateCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]
             update_interval=timedelta(minutes=scan_interval_minutes),
         )
 
-    async def _async_update_data(self) -> dict[str, dict[str, Any]]:
-        """Fetch accounts from client."""
+    async def _async_update_data(self) -> dict[str, Any]:
+        """Fetch accounts and current budget from client."""
         try:
             accounts = await self.client.get_accounts()
+            budget = await self.client.get_current_budget()
         except SureAuthError as err:
             raise ConfigEntryAuthFailed(err) from err
         except (SureConnectionError, SureError) as err:
             raise UpdateFailed(err) from err
 
-        accounts_by_id = {}
+        accounts_by_id = {acc["id"]: acc for acc in accounts if acc.get("id")}
 
-        for acc in accounts:
-            if acc.get("id"):
-                accounts_by_id[acc["id"]] = acc
-
-        return accounts_by_id
+        return {
+            "accounts": accounts_by_id,
+            "budget": budget,
+        }
