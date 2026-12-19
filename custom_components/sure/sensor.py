@@ -38,6 +38,7 @@ async def async_setup_entry(
     )
 
     known_ids: set[str] = set()
+    known_category_ids: set[str] = set()
     budget_added = False
 
     @callback
@@ -58,6 +59,15 @@ async def async_setup_entry(
             new_entities.extend(
                 SureBudgetSensor(coordinator, entry, field, label, key)
                 for field, label, key in BUDGET_SENSORS
+            )
+
+        budget_categories = coordinator.data.get("budget_categories", {})
+        new_cat_ids = set(budget_categories) - known_category_ids
+        if new_cat_ids:
+            known_category_ids.update(new_cat_ids)
+            new_entities.extend(
+                SureBudgetCategorySensor(coordinator, entry, cat_id)
+                for cat_id in new_cat_ids
             )
 
         if new_entities:
@@ -183,3 +193,81 @@ class SureBudgetSensor(CoordinatorEntity[SureDataUpdateCoordinator], SensorEntit
     def available(self) -> bool:
         """Return True if current budget data is present."""
         return super().available and bool(self.coordinator.data.get("budget"))
+
+
+class SureBudgetCategorySensor(CoordinatorEntity[SureDataUpdateCoordinator], SensorEntity):
+    """Sensor representing actual monthly spending for a budgeted category."""
+
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_state_class = SensorStateClass.TOTAL
+    _attr_suggested_display_precision = 2
+
+    def __init__(
+        self,
+        coordinator: SureDataUpdateCoordinator,
+        entry: ConfigEntry,
+        category_id: str,
+    ) -> None:
+        """Initialize the budget category sensor."""
+        super().__init__(coordinator)
+        self._category_id = category_id
+        self._attr_unique_id = f"sure_budget_category_{category_id}"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name="Sure Finances Display",
+            configuration_url=coordinator.client.url,
+        )
+
+    @property
+    def _bc(self) -> dict[str, Any]:
+        """Return the budget category dictionary."""
+        return self.coordinator.data.get("budget_categories", {}).get(
+            self._category_id, {}
+        )
+
+    @property
+    def name(self) -> str:
+        """Return the category sensor name."""
+        cat_name = self._bc.get("category", {}).get("name", "Category")
+        return f"Budget {cat_name}"
+
+    @property
+    def native_value(self) -> float | None:
+        """Return actual spending for the category in major currency units."""
+        cents = self._bc.get("actual_spending_cents")
+        return round(cents / 100.0, 2) if cents is not None else None
+
+    @property
+    def native_unit_of_measurement(self) -> str | None:
+        """Return the currency."""
+        return self._bc.get("currency")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Expose budgeted, available, and percent_spent for wall-panel bars."""
+        bc = self._bc
+        budget = self.coordinator.data.get("budget") or {}
+        budgeted_cents = bc.get("budgeted_spending_cents")
+        actual_cents = bc.get("actual_spending_cents")
+        available_cents = bc.get("available_to_spend_cents")
+        rolled_cents = bc.get("rolled_over_amount_cents")
+
+        attrs: dict[str, Any] = {
+            "category": bc.get("category", {}).get("name"),
+            "month": budget.get("name"),
+            "color": bc.get("category", {}).get("color"),
+            "budgeted": round(budgeted_cents / 100.0, 2) if budgeted_cents is not None else None,
+            "available": round(available_cents / 100.0, 2) if available_cents is not None else None,
+            "rolled_over": round(rolled_cents / 100.0, 2) if rolled_cents is not None else None,
+        }
+        if budgeted_cents and budgeted_cents > 0 and actual_cents is not None:
+            attrs["percent_spent"] = round((actual_cents / budgeted_cents) * 100.0, 1)
+        return attrs
+
+    @property
+    def available(self) -> bool:
+        """Return True if category budget data is present."""
+        return super().available and self._category_id in self.coordinator.data.get(
+            "budget_categories", {}
+        )

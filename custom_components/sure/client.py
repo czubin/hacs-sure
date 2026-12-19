@@ -61,3 +61,18 @@ class SureClient:
         if not current or not current.get("id"):
             return None
         return await self._get_json(f"/api/v1/budgets/{current['id']}")
+
+    async def get_budget_categories(self, budget_id: str) -> list[dict[str, Any]]:
+        """Fetch budgeted categories with actual/available amounts for a budget."""
+        items = (
+            await self._get_json(
+                f"/api/v1/budget_categories?budget_id={budget_id}&per_page=100"
+            )
+        ).get("budget_categories", [])
+        detailed: list[dict[str, Any]] = []
+        for item in items:
+            bc_id = item.get("id")
+            if not bc_id or (item.get("budgeted_spending_cents") or 0) <= 0:
+                continue
+            detailed.append(await self._get_json(f"/api/v1/budget_categories/{bc_id}"))
+        return detailed

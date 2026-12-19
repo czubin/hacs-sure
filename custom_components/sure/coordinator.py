@@ -33,18 +33,29 @@ class SureDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     async def _async_update_data(self) -> dict[str, Any]:
-        """Fetch accounts and current budget from client."""
+        """Fetch accounts, current budget, and budgeted categories from client."""
         try:
             accounts = await self.client.get_accounts()
             budget = await self.client.get_current_budget()
+            budget_categories = (
+                await self.client.get_budget_categories(budget["id"])
+                if budget and budget.get("id")
+                else []
+            )
         except SureAuthError as err:
             raise ConfigEntryAuthFailed(err) from err
         except (SureConnectionError, SureError) as err:
             raise UpdateFailed(err) from err
 
         accounts_by_id = {acc["id"]: acc for acc in accounts if acc.get("id")}
+        categories_by_id = {
+            bc["category"]["id"]: bc
+            for bc in budget_categories
+            if bc.get("category", {}).get("id")
+        }
 
         return {
             "accounts": accounts_by_id,
             "budget": budget,
+            "budget_categories": categories_by_id,
         }
